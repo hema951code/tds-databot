@@ -20,6 +20,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 LLM_API_KEY = os.environ["LLM_API_KEY"]
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
 MODEL_NAME = os.environ.get("MODEL_NAME", "gemini-3.5-flash")
+FALLBACK_MODEL_NAME = os.environ.get("FALLBACK_MODEL_NAME", "gemini-2.5-flash-lite")
 BASE_URL = os.environ["BASE_URL"].rstrip("/")
 LOG_PATH = Path(os.environ.get("LOG_PATH", "run.jsonl"))
 QUESTION_BUDGET_SECONDS = 210
@@ -125,8 +126,8 @@ def extract_json(text: str) -> dict:
     return {"answer": text.strip()}
 
 
-def call_llm(messages, tools=None, retries=3):
-    payload = {"model": MODEL_NAME, "messages": messages}
+def _call_llm_once(model, messages, tools, retries):
+    payload = {"model": model, "messages": messages}
     if tools:
         payload["tools"] = tools
     last_err = None
@@ -151,7 +152,21 @@ def call_llm(messages, tools=None, retries=3):
         except requests.exceptions.RequestException as e:
             last_err = str(e)
             time.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"LLM call failed after {retries} attempts: {last_err}")
+    raise RuntimeError(f"model={model} failed after {retries} attempts: {last_err}")
+
+
+def call_llm(messages, tools=None, retries=2):
+    try:
+        return _call_llm_once(MODEL_NAME, messages, tools, retries)
+    except Exception as primary_err:
+        if FALLBACK_MODEL_NAME and FALLBACK_MODEL_NAME != MODEL_NAME:
+            try:
+                return _call_llm_once(FALLBACK_MODEL_NAME, messages, tools, retries)
+            except Exception as fallback_err:
+                raise RuntimeError(
+                    f"primary error: {primary_err}; fallback error: {fallback_err}"
+                )
+        raise
 
 
 def agent_reply(chat_id: int, history: list, user_text: str) -> str:
