@@ -19,7 +19,7 @@ import uvicorn
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 LLM_API_KEY = os.environ["LLM_API_KEY"]
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
-MODEL_NAME = os.environ.get("MODEL_NAME", "gemini-2.5-flash")
+MODEL_NAME = os.environ.get("MODEL_NAME", "gemini-3.5-flash")
 BASE_URL = os.environ["BASE_URL"].rstrip("/")
 LOG_PATH = Path(os.environ.get("LOG_PATH", "run.jsonl"))
 QUESTION_BUDGET_SECONDS = 210
@@ -125,21 +125,33 @@ def extract_json(text: str) -> dict:
     return {"answer": text.strip()}
 
 
-def call_llm(messages, tools=None):
+def call_llm(messages, tools=None, retries=3):
     payload = {"model": MODEL_NAME, "messages": messages}
     if tools:
         payload["tools"] = tools
-    resp = requests.post(
-        f"{LLM_BASE_URL}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {LLM_API_KEY}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=60,
-    )
-    resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]
+    last_err = None
+    for attempt in range(retries):
+        try:
+            resp = requests.post(
+                f"{LLM_BASE_URL}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {LLM_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=60,
+            )
+            if resp.status_code >= 500:
+                last_err = f"{resp.status_code} Server Error: {resp.text[:500]}"
+                time.sleep(2 * (attempt + 1))
+                continue
+            if resp.status_code >= 400:
+                raise RuntimeError(f"{resp.status_code} Client Error: {resp.text[:1000]}")
+            return resp.json()["choices"][0]["message"]
+        except requests.exceptions.RequestException as e:
+            last_err = str(e)
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"LLM call failed after {retries} attempts: {last_err}")
 
 
 def agent_reply(chat_id: int, history: list, user_text: str) -> str:
