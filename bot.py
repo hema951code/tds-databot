@@ -24,7 +24,7 @@ FALLBACK_MODEL_NAME = os.environ.get("FALLBACK_MODEL_NAME", "gemini-3-flash-prev
 BASE_URL = os.environ["BASE_URL"].rstrip("/")
 LOG_PATH = Path(os.environ.get("LOG_PATH", "run.jsonl"))
 QUESTION_BUDGET_SECONDS = 210
-MAX_TOOL_STEPS = 10
+MAX_TOOL_STEPS = 12
 HISTORY_TURNS = 20
 
 TELEGRAM_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
@@ -178,8 +178,14 @@ def agent_reply(chat_id: int, history: list, user_text: str) -> str:
     write_log({"chat_id": chat_id, "step": "incoming_message", "text": user_text})
 
     final_text = None
-    for _ in range(MAX_TOOL_STEPS):
-        allow_tools = time.time() < deadline
+    for step_idx in range(MAX_TOOL_STEPS):
+        on_last_step = step_idx == MAX_TOOL_STEPS - 1
+        allow_tools = (time.time() < deadline) and not on_last_step
+        if on_last_step:
+            messages.append({
+                "role": "user",
+                "content": "You are almost out of tool-call attempts. Answer NOW with only the final JSON object, using your best available knowledge if you couldn't fully verify it — do not call any more tools.",
+            })
         try:
             msg = call_llm(messages, tools=TOOLS if allow_tools else None)
         except Exception as e:
